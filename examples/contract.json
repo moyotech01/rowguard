@@ -1,0 +1,10 @@
+{
+  "allow_extra_columns": false,
+  "columns": [
+    {"name": "transaction_id", "type": "integer", "min": 1, "unique": true},
+    {"name": "description", "type": "string", "min_length": 1, "max_length": 120},
+    {"name": "amount", "type": "decimal", "min": "0.01", "max": "99999999.99"},
+    {"name": "status", "type": "string", "choices": ["pending", "paid", "void"]},
+    {"name": "posted_on", "type": "date"}
+  ]
+}
