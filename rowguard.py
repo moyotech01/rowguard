@@ -23,6 +23,9 @@ MAX_ERRORS = 1_000
 _TYPES = {"string", "integer", "decimal", "boolean", "date"}
 _INT = re.compile(r"^[+-]?[0-9]+$")
 _DECIMAL = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
+# Cells may carry tab/LF/CR (quoted multiline fields); every other C0/C1 control is hostile.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_ANY_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ContractError(ValueError):
@@ -264,6 +267,9 @@ def validate_text(csv_text: str, columns: list[Column], allow_extra: bool = Fals
             for name in header:
                 if not name:
                     _add(errors, Finding("empty_header_name", "header names cannot be empty", line=1))
+                elif _ANY_CONTROL.search(name):
+                    # Reject before echoing the name anywhere; repr() would escape it anyway.
+                    _add(errors, Finding("invalid_header_name", "header names cannot contain control characters", line=1, column=name))
                 elif name in seen:
                     _add(errors, Finding("duplicate_header", "header names must be unique", line=1, column=name))
                     duplicate = True
@@ -303,6 +309,12 @@ def validate_text(csv_text: str, columns: list[Column], allow_extra: bool = Fals
                     if raw == "":
                         if not column.nullable:
                             _add(errors, Finding("required_value", "value cannot be empty", record, line, column.name))
+                        continue
+                    if column.kind == "string" and _CONTROL.search(raw):
+                        # Terminal escapes and NULs must never reach logs; skip further checks on this cell.
+                        _add(errors, Finding("control_char", "value contains control characters", record, line, column.name))
+                        if errors.truncated:
+                            break
                         continue
                     try:
                         value = _parse_value(raw, column)
