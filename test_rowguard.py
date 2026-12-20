@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -200,6 +202,110 @@ class CsvValidationTests(unittest.TestCase):
                     rowguard.validate_file(csv_path, schema_path)
             finally:
                 rowguard.MAX_FILE_BYTES = original
+
+
+class HostileInputTests(unittest.TestCase):
+    def test_crlf_lone_cr_and_escaped_quotes(self):
+        cols, extra = contract()
+        report = rowguard.validate_text(
+            'id,name,amount,active,date\r\n1,"Ada, ""Lovelace""",0.10,true,2024-01-01\r\n',
+            cols, extra)
+        self.assertTrue(report.valid)
+        self.assertEqual(report.rows, 1)
+        self.assertTrue(rowguard.validate_text(
+            "id,name,amount,active,date\r1,Ada,0.10,true,2024-01-01\r", cols, extra).valid)
+
+    def test_crlf_multiline_field_keeps_physical_line_numbers(self):
+        cols, _ = contract()
+        report = rowguard.validate_text(
+            'id,name,amount,active,date\r\n1,"line1\r\nline2",bad,true,2024-01-01\r\n',
+            cols)
+        self.assertEqual([(item.code, item.row, item.line) for item in report.errors],
+                         [("invalid_type", 2, 3)])
+
+    def test_control_characters_rejected_in_string_cells(self):
+        cols, extra = contract()
+        allowed = 'id,name,amount,active,date\n1,"tab\there",0.10,true,2024-01-01\n'
+        self.assertTrue(rowguard.validate_text(allowed, cols, extra).valid)
+        for hostile in ("\x00", "\x1b", "\x0c", "\x7f"):
+            with self.subTest(hostile=repr(hostile)):
+                report = rowguard.validate_text(
+                    f"id,name,amount,active,date\n1,a{hostile}b,0.10,true,2024-01-01\n",
+                    cols, extra)
+                self.assertEqual(codes(report), ["control_char"])
+                self.assertNotIn(hostile, json.dumps(report.as_dict()))
+
+    def test_control_characters_rejected_in_header_names(self):
+        cols, extra = contract()
+        for hostile_header in ("na\x00me", "na\x1b[31mme", "na\nme"):
+            with self.subTest(header=repr(hostile_header)):
+                report = rowguard.validate_text(
+                    f'id,"{hostile_header}",amount,active,date\n', cols, extra)
+                self.assertEqual(codes(report), ["invalid_header_name"])
+
+
+class CliTests(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parent
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(self.ROOT / "rowguard.py"), *args],
+            capture_output=True, text=True, cwd=self.ROOT, timeout=60)
+
+    def test_exit_zero_prints_ok(self):
+        result = self.run_cli("examples/transactions.csv", "--schema", "examples/contract.json")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("OK:", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_exit_one_prints_diagnostics(self):
+        result = self.run_cli(
+            "examples/transactions-with-errors.csv", "--schema", "examples/contract.json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAILED:", result.stdout)
+        self.assertIn("not_unique", result.stdout)
+
+    def test_json_report_for_valid_input(self):
+        result = self.run_cli(
+            "examples/transactions.csv", "--schema", "examples/contract.json", "--json")
+        self.assertEqual(result.returncode, 0)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["valid"])
+        self.assertEqual(payload["rows_checked"], 2)
+        self.assertEqual(payload["error_count"], 0)
+
+    def test_json_report_lists_every_error(self):
+        result = self.run_cli(
+            "examples/transactions-with-errors.csv",
+            "--schema", "examples/contract.json", "--json")
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertEqual(payload["error_count"], len(payload["errors"]))
+        self.assertGreater(payload["error_count"], 0)
+
+    def test_missing_csv_and_broken_contract_exit_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_cli(str(Path(tmp) / "missing.csv"),
+                                  "--schema", "examples/contract.json")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("rowguard:", result.stderr)
+            broken = Path(tmp) / "broken.json"
+            broken.write_text("{", encoding="utf-8")
+            result = self.run_cli("examples/transactions.csv", "--schema", str(broken))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("rowguard:", result.stderr)
+
+    def test_fatal_errors_are_json_in_json_mode(self):
+        result = self.run_cli("missing.csv", "--schema", "examples/contract.json", "--json")
+        self.assertEqual(result.returncode, 2)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertIn("fatal", payload)
+
+    def test_usage_error_without_schema_exits_two(self):
+        result = self.run_cli("examples/transactions.csv")
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == "__main__":
