@@ -47,15 +47,23 @@ python3 -m unittest discover -v
 
 Column names must be trimmed, printable, and at most 128 characters. Supported types: `string`, `integer`, `decimal`, `boolean`, and `date`. A column is required in the header by default, and empty cells are rejected by default. Set `required: false` to allow it to be absent from the header; if it is present, it still cannot be empty unless `nullable: true`. `unique: true` checks non-empty values across rows. Numeric columns accept `min` and `max`; strings accept `min_length`, `max_length`, and exact `choices`. Extra header fields are rejected unless `allow_extra_columns` is true. Decimal bounds are best written as JSON strings to preserve exact decimal intent.
 
-Parsing is strict UTF-8 CSV (UTF-8 BOM is accepted), with comma delimiters and standard double-quote escaping. Dates are exactly `YYYY-MM-DD`; booleans are lowercase `true` or `false`; integers do not accept decimal points. Decimals accept plain or scientific notation, but not whitespace, underscores, or thousands separators. Values are not silently trimmed or coerced.
+Parsing is strict UTF-8 CSV (UTF-8 BOM is accepted), with comma delimiters and standard double-quote escaping. Line endings may be LF, CRLF, or a lone CR. CSV header names must be non-empty, unique, and free of control characters. Dates are exactly `YYYY-MM-DD`; booleans are lowercase `true` or `false`; integers do not accept decimal points. Decimals accept plain or scientific notation, but not whitespace, underscores, or thousands separators. Values are not silently trimmed or coerced. String cells may contain tab, newline, and carriage return (so quoted multiline fields work); any other control character is rejected with a `control_char` finding, which keeps terminal escapes and NUL bytes out of reports and CI logs.
 
 ## Edge cases covered by tests
 
-The suite exercises malformed contracts (including unknown keys and non-standard JSON numbers), duplicate/empty/missing/extra headers, quoted commas and multiline cells, physical line reporting, short/long rows, BOM handling, strict numeric/boolean/date parsing, leap dates, bounds, nullable and required cells, uniqueness, choices, privacy-safe diagnostics, invalid UTF-8, malformed quoting, and row/column/field/error limits.
+The suite exercises malformed contracts (including unknown keys and non-standard JSON numbers), duplicate/empty/missing/extra headers, quoted commas, escaped quotes and multiline cells, LF/CRLF/lone-CR line endings with physical line reporting, control characters in headers and cells, short/long rows, BOM handling, strict numeric/boolean/date parsing, leap dates, bounds, nullable and required cells, uniqueness, choices, privacy-safe diagnostics, invalid UTF-8, malformed quoting, row/column/field/error limits, and the CLI itself: exit codes `0`/`1`/`2`, the human and `--json` report formats, missing files, broken contracts, and usage errors.
 
 ## Limits and deliberate non-goals
 
 To bound resource use, the contract is capped at 1 MiB and CSV input at 16 MiB, 100,000 data rows, 256 contract and CSV columns, 1,000,000 characters per field, and 1,000 reported errors. CSV is decoded into memory within the file-size cap. The tool does not infer delimiters, normalize locale-specific numbers, trim values, accept alternate date formats, validate formulas, or implement arbitrary regular expressions. If more than 1,000 issues occur, later ones are omitted and `truncated` is set. Row numbers identify CSV records (header is record 1); line numbers identify physical input lines, so they can differ for multiline fields.
+
+## Known gaps
+
+Declared so no claim outruns its tests:
+
+- String length limits count Unicode code points, not bytes or grapheme clusters: one flag emoji counts as two, and a single visual character built from several code points counts as several.
+- Integer columns use arbitrary-precision arithmetic, so there is no 64-bit overflow check: a value that would overflow a database `INTEGER` type is accepted whenever it sits inside any declared `min`/`max`.
+- Legacy encodings such as Latin-1 or Windows-1252 are rejected as invalid UTF-8 rather than detected and converted.
 
 ## Decisions and AI use
 
